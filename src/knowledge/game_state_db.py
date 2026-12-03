@@ -92,6 +92,22 @@ class GameStateDB:
                 )
             ''')
             cursor.execute('''
+                CREATE TABLE IF NOT EXISTS chat_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT,
+                    question TEXT NOT NULL,
+                    rewritten_question TEXT,
+                    answer TEXT NOT NULL,
+                    patch_version TEXT,
+                    confidence TEXT,
+                    provider TEXT,
+                    from_cache INTEGER NOT NULL DEFAULT 0,
+                    latency_ms INTEGER,
+                    metadata JSON,
+                    created_at TEXT
+                )
+            ''')
+            cursor.execute('''
                 CREATE TABLE IF NOT EXISTS meta (
                     key TEXT PRIMARY KEY,
                     value TEXT
@@ -381,6 +397,55 @@ class GameStateDB:
                 VALUES (?, ?, ?, ?, ?, datetime('now'))
             ''', (question, answer, patch_version, rating, comment))
             conn.commit()
+
+    def log_chat(
+        self,
+        question: str,
+        answer: str,
+        patch_version: str = "",
+        session_id: Optional[str] = None,
+        rewritten_question: Optional[str] = None,
+        confidence: str = "",
+        provider: str = "",
+        from_cache: bool = False,
+        latency_ms: Optional[int] = None,
+        metadata: Optional[dict] = None,
+    ):
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO chat_logs (
+                    session_id, question, rewritten_question, answer, patch_version,
+                    confidence, provider, from_cache, latency_ms, metadata, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+            ''', (
+                session_id,
+                question,
+                rewritten_question,
+                answer,
+                patch_version,
+                confidence,
+                provider,
+                1 if from_cache else 0,
+                latency_ms,
+                json.dumps(metadata or {}),
+            ))
+            conn.commit()
+
+    def get_recent_chat_logs(self, limit: int = 50) -> list[dict]:
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT id, session_id, question, rewritten_question, answer, patch_version,
+                       confidence, provider, from_cache, latency_ms, created_at
+                FROM chat_logs
+                ORDER BY id DESC
+                LIMIT ?
+            ''', (limit,))
+            cols = ["id", "session_id", "question", "rewritten_question", "answer",
+                    "patch_version", "confidence", "provider", "from_cache", "latency_ms", "created_at"]
+            return [dict(zip(cols, row)) for row in cursor.fetchall()]
 
     def get_stats(self) -> dict:
         """Get database statistics."""

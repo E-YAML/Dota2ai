@@ -472,6 +472,61 @@ class SupabaseGameStore:
                 )
             conn.commit()
 
+    def log_chat(
+        self,
+        question: str,
+        answer: str,
+        patch_version: str = "",
+        session_id: Optional[str] = None,
+        rewritten_question: Optional[str] = None,
+        confidence: str = "",
+        provider: str = "",
+        from_cache: bool = False,
+        latency_ms: Optional[int] = None,
+        metadata: Optional[dict] = None,
+    ):
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO chat_logs (
+                        session_id, question, rewritten_question, answer, patch_version,
+                        confidence, provider, from_cache, latency_ms, metadata
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+                    """,
+                    (
+                        session_id,
+                        question,
+                        rewritten_question,
+                        answer,
+                        patch_version,
+                        confidence,
+                        provider,
+                        from_cache,
+                        latency_ms,
+                        json.dumps(metadata or {}),
+                    ),
+                )
+            conn.commit()
+
+    def get_recent_chat_logs(self, limit: int = 50) -> list[dict]:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, session_id, question, rewritten_question, answer, patch_version,
+                           confidence, provider, from_cache, latency_ms, created_at
+                    FROM chat_logs
+                    ORDER BY id DESC
+                    LIMIT %s
+                    """,
+                    (limit,),
+                )
+                cols = ["id", "session_id", "question", "rewritten_question", "answer",
+                        "patch_version", "confidence", "provider", "from_cache", "latency_ms", "created_at"]
+                return [dict(zip(cols, row)) for row in cur.fetchall()]
+
     def get_stats(self) -> dict:
         with self._connect() as conn:
             with conn.cursor() as cur:

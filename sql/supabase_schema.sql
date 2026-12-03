@@ -81,6 +81,24 @@ CREATE TABLE IF NOT EXISTS feedback (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS chat_logs (
+    id BIGSERIAL PRIMARY KEY,
+    session_id TEXT,
+    question TEXT NOT NULL,
+    rewritten_question TEXT,
+    answer TEXT NOT NULL,
+    patch_version TEXT,
+    confidence TEXT,
+    provider TEXT,
+    from_cache BOOLEAN NOT NULL DEFAULT FALSE,
+    latency_ms INTEGER,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_logs_created_at ON chat_logs (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chat_logs_session ON chat_logs (session_id);
+
 -- Lookup & Hybrid Search Indexes
 CREATE INDEX IF NOT EXISTS idx_heroes_name_lower ON heroes (lower(name));
 CREATE INDEX IF NOT EXISTS idx_abilities_name_lower ON abilities (lower(name));

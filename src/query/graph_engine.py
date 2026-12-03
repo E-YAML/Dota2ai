@@ -18,6 +18,7 @@ logger = get_logger(__name__)
 
 class DotaQueryState(TypedDict, total=False):
     question: str
+    history: list[dict]
     normalized_question: str
     intent: str
     matched_aliases: list[str]
@@ -60,9 +61,50 @@ class LangGraphQueryRunner:
 
     def _normalize_node(self, state: DotaQueryState) -> dict:
         question = state["question"]
-        intent = classify_intent(question)
+        history = state.get("history") or []
+        effective_question = question
 
-        aliases = resolve_aliases_in_text(question)
+        # Rewrite follow-up questions using recent conversation history (e.g. "what about level 25")
+        if history:
+            recent_lines = [
+                f"{m.get('role', 'user')}: {str(m.get('content', ''))[:300]}"
+                for m in history[-4:]
+                if m.get("content")
+            ]
+            rewritten = ""
+            if hasattr(self.llm, "ask_fast") and getattr(self.llm, "is_available", False) and recent_lines:
+                try:
+                    rewritten = self.llm.ask_fast(
+                        "Rewrite the user's latest Dota 2 follow-up question into a concise standalone question "
+                        "by resolving pronouns or missing subjects (hero/item/ability) from the conversation history. "
+                        "If it is already standalone, return it unchanged. Return ONLY the rewritten question.",
+                        f"History:\n" + "\n".join(recent_lines) + f"\n\nLatest question: {question}",
+                        max_tokens=100,
+                    )
+                except Exception:
+                    rewritten = ""
+
+            if isinstance(rewritten, str) and len(rewritten.strip()) >= 5:
+                effective_question = rewritten.strip().strip('"')
+            else:
+                # Deterministic fallback: carry forward hero/item names from recent history if current lacks them
+                q_lower = question.lower()
+                has_entity = any(
+                    re.search(r"\b" + re.escape(h.lower()) + r"\b", q_lower)
+                    for h in (self.retriever.db.get_all_hero_names() if hasattr(self.retriever.db, "get_all_hero_names") else [])
+                )
+                if not has_entity and hasattr(self.retriever.db, "get_all_hero_names"):
+                    hist_text = " ".join(str(m.get("content", "")).lower() for m in history[-4:])
+                    carried = [
+                        h for h in self.retriever.db.get_all_hero_names()
+                        if re.search(r"\b" + re.escape(h.lower()) + r"\b", hist_text)
+                    ]
+                    if carried:
+                        effective_question = f"{question} (for {', '.join(carried[:2])})"
+
+        intent = classify_intent(effective_question)
+
+        aliases = resolve_aliases_in_text(effective_question)
         canonical_terms = [a.canonical_name for a in aliases]
 
         # Optional fast LLM entity normalization for heavy typos/slang when Groq is available
@@ -71,7 +113,7 @@ class LangGraphQueryRunner:
                 raw_entities = self.llm.ask_fast(
                     "Extract canonical Dota 2 hero, item, and ability names mentioned (even with typos or slang). "
                     "Return ONLY a comma-separated list of official English names, or NONE.",
-                    question,
+                    effective_question,
                     max_tokens=80,
                 )
                 if isinstance(raw_entities, str) and raw_entities and "NONE" not in raw_entities.upper():
@@ -82,15 +124,16 @@ class LangGraphQueryRunner:
             except Exception:
                 pass
 
-        expanded = question
+        expanded = effective_question
         if canonical_terms:
-            missing = [c for c in canonical_terms if c.lower() not in question.lower()]
+            missing = [c for c in canonical_terms if c.lower() not in effective_question.lower()]
             if missing:
-                expanded = f"{question} ({', '.join(missing)})"
+                expanded = f"{effective_question} ({', '.join(missing)})"
 
         trace = list(state.get("trace", []))
-        trace.append(f"normalize: intent={intent}, entities={canonical_terms}")
+        trace.append(f"normalize: intent={intent}, rewritten={effective_question!r}, entities={canonical_terms}")
         return {
+            "question": effective_question,
             "normalized_question": expanded,
             "intent": intent,
             "matched_aliases": canonical_terms,
@@ -195,5 +238,5 @@ class LangGraphQueryRunner:
         builder.add_edge("synthesize", END)
         return builder.compile()
 
-    def run(self, question: str) -> DotaQueryState:
-        return self.graph.invoke({"question": question, "trace": []})
+    def run(self, question: str, history: Optional[list[dict]] = None) -> DotaQueryState:
+        return self.graph.invoke({"question": question, "history": history or [], "trace": []})

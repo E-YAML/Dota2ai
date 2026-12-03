@@ -1,4 +1,5 @@
 """Main query engine — ties store, retriever, context assembler, and LLM together."""
+import time
 from typing import Optional
 
 from src.knowledge.store_factory import create_graph_store, create_stores
@@ -49,13 +50,57 @@ class QueryEngine:
     def active_provider(self) -> str:
         return self.llm.active_provider_name
 
-    def query(self, question: str, use_cache: bool = True) -> str:
+    def query(
+        self,
+        question: str,
+        use_cache: bool = True,
+        history: Optional[list[dict]] = None,
+        session_id: Optional[str] = None,
+    ) -> str:
         """Full pipeline: cache check -> retrieve -> assemble context -> LLM answer."""
-        answer, _, _ = self.query_with_details(question, use_cache=use_cache)
+        answer, _, _ = self.query_with_details(
+            question, use_cache=use_cache, history=history, session_id=session_id
+        )
         return answer
 
-    def query_with_details(self, question: str, use_cache: bool = True) -> tuple[str, str, any]:
+    def _log_turn(
+        self,
+        question: str,
+        answer: str,
+        patch_version: str,
+        session_id: Optional[str],
+        rewritten_question: Optional[str],
+        confidence: str,
+        from_cache: bool,
+        latency_ms: int,
+        trace: list[str],
+    ):
+        if hasattr(self.db, "log_chat"):
+            try:
+                self.db.log_chat(
+                    question=question,
+                    answer=answer,
+                    patch_version=patch_version,
+                    session_id=session_id,
+                    rewritten_question=rewritten_question,
+                    confidence=confidence,
+                    provider=self.active_provider,
+                    from_cache=from_cache,
+                    latency_ms=latency_ms,
+                    metadata={"trace": trace},
+                )
+            except Exception as e:
+                logger.debug(f"Chat logging skipped: {e}")
+
+    def query_with_details(
+        self,
+        question: str,
+        use_cache: bool = True,
+        history: Optional[list[dict]] = None,
+        session_id: Optional[str] = None,
+    ) -> tuple[str, str, any]:
         """Full pipeline returning (answer, assembled_context, retrieval_result)."""
+        t0 = time.monotonic()
         logger.info(f"Processing detailed query: {question}")
         current_patch = ""
         try:
@@ -63,27 +108,55 @@ class QueryEngine:
         except Exception:
             pass
 
-        if use_cache and current_patch and hasattr(self.db, "get_cached_answer") and self.llm.is_available:
+        # Only serve direct cache when there is no prior multi-turn context
+        if not history and use_cache and current_patch and hasattr(self.db, "get_cached_answer") and self.llm.is_available:
             try:
                 cached = self.db.get_cached_answer(question, current_patch)
                 if cached and cached.get("answer"):
                     logger.info(f"Serving cached response for patch {current_patch}")
+                    latency_ms = int((time.monotonic() - t0) * 1000)
+                    self._log_turn(
+                        question=question,
+                        answer=cached["answer"],
+                        patch_version=current_patch,
+                        session_id=session_id,
+                        rewritten_question=question,
+                        confidence="cached",
+                        from_cache=True,
+                        latency_ms=latency_ms,
+                        trace=cached.get("metadata", {}).get("trace", []),
+                    )
                     return cached["answer"], cached.get("metadata", {}).get("context", ""), None
             except Exception as e:
                 logger.debug(f"Cache lookup skipped: {e}")
 
-        state = self.runner.run(question)
+        state = self.runner.run(question, history=history)
         self.last_trace = state.get("trace", [])
         response = state.get("answer", "")
         context = state.get("context", "")
         result = state.get("retrieval_result")
+        rewritten = state.get("question") or question
+        confidence = result.confidence if result else "low"
+        latency_ms = int((time.monotonic() - t0) * 1000)
+
+        self._log_turn(
+            question=question,
+            answer=response,
+            patch_version=current_patch,
+            session_id=session_id,
+            rewritten_question=rewritten,
+            confidence=confidence,
+            from_cache=False,
+            latency_ms=latency_ms,
+            trace=self.last_trace,
+        )
 
         if use_cache and current_patch and hasattr(self.db, "set_cached_answer") and self.llm.is_available:
             try:
                 is_negative = "don't have current data" in response.lower() or "do not have current data" in response.lower()
                 if not response.startswith("⚠️") and not is_negative and result and result.confidence != "low":
                     self.db.set_cached_answer(
-                        question,
+                        rewritten,
                         current_patch,
                         response,
                         metadata={

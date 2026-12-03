@@ -1,6 +1,7 @@
 """Minimal, modern Streamlit chat interface for Dota 2 AI Assistant."""
 import os
 import sys
+import uuid
 import httpx
 import streamlit as st
 
@@ -135,7 +136,17 @@ def _get_cached_stats(backend_url: str | None) -> dict:
     return stats
 
 
-def _send_query(prompt: str, backend_url: str | None) -> tuple[str, str, list[str], list[str]]:
+def _send_query(
+    prompt: str,
+    backend_url: str | None,
+    history: list[dict] | None = None,
+    session_id: str | None = None,
+) -> tuple[str, str, list[str], list[str]]:
+    recent_history = [
+        {"role": m["role"], "content": m["content"]}
+        for m in (history or [])[-6:]
+        if m.get("role") and m.get("content")
+    ]
     if backend_url:
         headers = {}
         access_key = st.session_state.get("user_access_key") or _get_access_key()
@@ -144,7 +155,7 @@ def _send_query(prompt: str, backend_url: str | None) -> tuple[str, str, list[st
         with httpx.Client(timeout=45.0) as client:
             resp = client.post(
                 f"{backend_url}/chat",
-                json={"question": prompt, "use_cache": True},
+                json={"question": prompt, "use_cache": True, "history": recent_history, "session_id": session_id},
                 headers=headers,
             )
             resp.raise_for_status()
@@ -157,7 +168,7 @@ def _send_query(prompt: str, backend_url: str | None) -> tuple[str, str, list[st
             )
 
     engine = _get_shared_engine()
-    response, context, result = engine.query_with_details(prompt)
+    response, context, result = engine.query_with_details(prompt, history=recent_history, session_id=session_id)
     graph_facts = result.graph_facts if result else []
     trace = list(getattr(engine, "last_trace", []))
     return response, context, graph_facts, trace
@@ -263,6 +274,9 @@ def main():
             st.session_state.messages = []
             st.rerun()
 
+    if "session_id" not in st.session_state:
+        st.session_state.session_id = uuid.uuid4().hex[:12]
+
     if "messages" not in st.session_state:
         st.session_state.messages = []
 
@@ -303,6 +317,7 @@ def main():
     prompt = user_input or st.session_state.pop("pending_prompt", None)
 
     if prompt:
+        prior_messages = list(st.session_state.messages)
         st.session_state.messages.append({"role": "user", "content": prompt})
         with st.chat_message("user"):
             st.markdown(prompt)
@@ -310,7 +325,9 @@ def main():
         with st.chat_message("assistant"):
             with st.spinner("Thinking..."):
                 try:
-                    response, context, graph_facts, trace = _send_query(prompt, backend_url)
+                    response, context, graph_facts, trace = _send_query(
+                        prompt, backend_url, history=prior_messages, session_id=st.session_state.session_id
+                    )
                     st.markdown(response)
                     assistant_msg = {
                         "role": "assistant",

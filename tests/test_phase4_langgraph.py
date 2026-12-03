@@ -121,6 +121,39 @@ class TestPhase4LangGraphEngine(unittest.TestCase):
             self.assertEqual(ans2, ans1)
             self.assertEqual(mock_llm.ask.call_count, 1)
 
+    def test_follow_up_history_carries_forward_hero(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            db = GameStateDB(Path(tmp) / "hist.db")
+            vs = VectorStore(Path(tmp) / "chroma")
+            db.set_current_patch("7.42a")
+
+            now = datetime.now(timezone.utc)
+            wd = HeroData(
+                name="Witch Doctor",
+                internal_name="npc_dota_hero_witch_doctor",
+                primary_attribute="int",
+                attack_type="Ranged",
+                roles=["Support"],
+                abilities=[],
+                patch_version="7.42a",
+                last_updated=now,
+            )
+            db.upsert_heroes([wd])
+
+            mock_llm = MagicMock()
+            mock_llm.is_available = False
+            mock_llm.active_provider_name = "Offline"
+            mock_llm.ask.return_value = "Witch Doctor Level 25 talents"
+
+            engine = QueryEngine(db=db, vectors=vs, llm=mock_llm)
+            history = [
+                {"role": "user", "content": "best choice for witch doctor level 30 talent now"},
+                {"role": "assistant", "content": "At level 30 Witch Doctor unlocks all remaining talents."},
+            ]
+            _, ctx, res = engine.query_with_details("what about level 25", use_cache=False, history=history)
+            self.assertIn("Witch Doctor", [h.name for h in res.heroes])
+            self.assertIn("**Witch Doctor**", ctx)
+
 
 if __name__ == "__main__":
     unittest.main()

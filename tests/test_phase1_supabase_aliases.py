@@ -93,6 +93,22 @@ class TestPhase1AliasesAndStores(unittest.TestCase):
             self.assertIsNone(db.get_cached_answer("What does Axe do?", "7.42"))
 
             db.save_feedback("What does Axe do?", "Axe executes...", rating=1, patch_version="7.41", comment="Accurate")
+            db.log_chat(
+                question="What does Axe do?",
+                answer="Axe executes...",
+                patch_version="7.41",
+                session_id="sess123",
+                rewritten_question="What does Axe do?",
+                confidence="high",
+                provider="Groq",
+                from_cache=False,
+                latency_ms=120,
+            )
+            logs = db.get_recent_chat_logs(limit=5)
+            self.assertEqual(len(logs), 1)
+            self.assertEqual(logs[0]["session_id"], "sess123")
+            self.assertEqual(logs[0]["latency_ms"], 120)
+
             stats = db.get_stats()
             self.assertEqual(stats["backend"], "sqlite")
             self.assertEqual(stats["aliases"], count)

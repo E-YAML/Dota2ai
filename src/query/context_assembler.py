@@ -28,7 +28,11 @@ class ContextAssembler:
                     lines.append("- Talents (Skill Tree):")
                     for t in h.talents:
                         lines.append(f"  Level {t.level}: {t.left} | {t.right}")
-                    lines.append("  Level 30: Unlocks ALL remaining unchosen talents from levels 10, 15, 20, and 25.")
+                    lines.append(
+                        "  Level 30: There is no separate Level 30 talent pair — instead, reaching Level 30 "
+                        "automatically unlocks ALL 4 remaining unchosen talents from Levels 10, 15, 20, and 25 above "
+                        "(when asked about Level 30 talents, list the Level 10–25 talents above that unlock)."
+                    )
                 # Explicitly flag removed features
                 if h.facets is None:
                     lines.append("- Note: Hero Facets have been REMOVED from the game.")

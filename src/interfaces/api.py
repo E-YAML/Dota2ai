@@ -34,6 +34,8 @@ def _clean_access_key(raw: str | None) -> Optional[str]:
 class ChatRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
     use_cache: bool = True
+    history: list[dict] = Field(default_factory=list)
+    session_id: Optional[str] = None
 
 
 class ChatResponse(BaseModel):
@@ -133,7 +135,9 @@ def create_app(
 
     @app.post("/chat", response_model=ChatResponse, dependencies=[Depends(verify_access)])
     def chat(req: ChatRequest, eng: QueryEngine = Depends(get_engine)):
-        answer, context, result = eng.query_with_details(req.question, use_cache=req.use_cache)
+        answer, context, result = eng.query_with_details(
+            req.question, use_cache=req.use_cache, history=req.history, session_id=req.session_id
+        )
         stats = eng.get_stats()
         current_patch = (result.current_patch if result and result.current_patch else stats.get("current_patch", ""))
         return ChatResponse(
