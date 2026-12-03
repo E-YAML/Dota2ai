@@ -146,22 +146,48 @@ def get_live_coach_html() -> str:
   <script>
     let ttsEnabled = false;
     const spokenIds = new Set();
+    const spokenAlerts = new Map();
     const ttsBtn = document.getElementById("tts-btn");
+
+    function speakText(text) {
+      if (!("speechSynthesis" in window)) return;
+      try {
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.rate = 1.05;
+        window.speechSynthesis.speak(utter);
+      } catch (_) {}
+    }
+
     ttsBtn.addEventListener("click", () => {
+      if (!("speechSynthesis" in window)) {
+        ttsBtn.textContent = "Voice Unsupported";
+        return;
+      }
       ttsEnabled = !ttsEnabled;
       ttsBtn.textContent = ttsEnabled ? "Voice Callouts: ON" : "Voice Callouts: OFF";
       ttsBtn.classList.toggle("active", ttsEnabled);
+      window.speechSynthesis.cancel();
+      if (ttsEnabled) {
+        // Unlock mobile browser audio inside the user gesture
+        speakText("Voice callouts enabled");
+      }
     });
 
-    function speakIfNeeded(suggestions) {
+    function speakIfNeeded(suggestions, alerts) {
       if (!ttsEnabled || !("speechSynthesis" in window)) return;
       for (const s of suggestions || []) {
         if (spokenIds.has(s.id)) continue;
-        if (s.priority === "critical" || s.confidence >= 0.75) {
-          spokenIds.add(s.id);
-          const utter = new SpeechSynthesisUtterance(s.title);
-          utter.rate = 1.05;
-          window.speechSynthesis.speak(utter);
+        spokenIds.add(s.id);
+        speakText(s.title);
+      }
+      const now = Date.now();
+      for (const a of alerts || []) {
+        if (!/(Tormentor|Healing Lotus|Wisdom Rune|Power Rune|Buyback ready)/i.test(a)) continue;
+        const key = a.slice(0, 20);
+        const last = spokenAlerts.get(key) || 0;
+        if (now - last > 90000) {
+          spokenAlerts.set(key, now);
+          speakText(a);
         }
       }
     }
@@ -203,10 +229,11 @@ def get_live_coach_html() -> str:
             </div>
           </div>
         `).join("");
-        speakIfNeeded(suggestions);
+        speakIfNeeded(suggestions, st.alerts || dec.active_alerts || []);
       } else {
         const reason = dec.silence_reason || "intentional_silence";
         sugBox.innerHTML = `<div class="silent-box">Intentional Silence (${reason})</div>`;
+        speakIfNeeded([], st.alerts || dec.active_alerts || []);
       }
 
       const alertsBox = document.getElementById("alerts-box");
