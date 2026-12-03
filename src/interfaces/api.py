@@ -6,6 +6,8 @@ multi-client access (Streamlit Cloud, Vercel Next.js, or future Discord bots).
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import time
 from collections import defaultdict, deque
@@ -14,13 +16,15 @@ from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from src.config import settings
 from src.interfaces.gsi import GSIManager, generate_gsi_cfg
+from src.interfaces.live_coach_ui import get_live_coach_html
 from src.interfaces.mcp import handle_mcp_request
 from src.query.engine import QueryEngine
+from src.query.live_coach import CoachDecision, LiveCoach
 from src.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -106,6 +110,10 @@ class DailyQuotaGuard:
         return True
 
 
+class MatchupRequest(BaseModel):
+    enemy_heroes: list[str] = Field(default_factory=list, max_length=5)
+
+
 def create_app(
     engine: Optional[QueryEngine] = None,
     access_key: Optional[str] = None,
@@ -136,12 +144,50 @@ def create_app(
     limiter = SlidingWindowRateLimiter(max_per_minute=limit)
     quota_guard = DailyQuotaGuard(max_per_day=daily_cap)
 
-    state = {"engine": engine, "gsi": GSIManager()}
+    state = {
+        "engine": engine,
+        "gsi": GSIManager(),
+        "coach": None,
+        "decision": CoachDecision(),
+        "sse_subscribers": set(),
+    }
 
     def get_engine() -> QueryEngine:
         if state["engine"] is None:
             state["engine"] = QueryEngine()
         return state["engine"]
+
+    def get_coach() -> LiveCoach:
+        if state["coach"] is None:
+            eng = state["engine"]
+            state["coach"] = LiveCoach(
+                llm=getattr(eng, "llm", None) if eng is not None else None,
+                graph=getattr(eng, "graph", None) if eng is not None else None,
+            )
+        return state["coach"]
+
+    def _build_sse_payload() -> str:
+        live = state["gsi"].get_state()
+        decision: CoachDecision = state["decision"]
+        return json.dumps(
+            {
+                "state": live.model_dump(),
+                "decision": decision.model_dump(),
+                "events": [e.model_dump() for e in state["gsi"].get_last_events()],
+            }
+        )
+
+    def _broadcast_sse() -> None:
+        if not state["sse_subscribers"]:
+            return
+        payload_str = _build_sse_payload()
+        for q in list(state["sse_subscribers"]):
+            try:
+                if q.full():
+                    q.get_nowait()
+                q.put_nowait(payload_str)
+            except Exception:
+                pass
 
     def verify_access(
         request: Request,
@@ -201,11 +247,64 @@ def create_app(
             if auth_token != configured_key:
                 raise HTTPException(status_code=401, detail="Invalid GSI auth token.")
         live = state["gsi"].update(payload)
-        return {"status": "ok", "active": live.active, "hero": live.hero_name, "clock": live.clock_display}
+        events = state["gsi"].get_last_events()
+        decision = get_coach().evaluate(live, events)
+        state["decision"] = decision
+        _broadcast_sse()
+        return {
+            "status": "ok",
+            "active": live.active,
+            "hero": live.hero_name,
+            "clock": live.clock_display,
+            "silent": decision.silent,
+            "suggestions_count": len(decision.suggestions),
+        }
 
     @app.get("/gsi")
     def get_gsi_state():
         return state["gsi"].get_state()
+
+    @app.post("/gsi/matchup")
+    def set_gsi_matchup(req: MatchupRequest):
+        heroes = state["gsi"].set_enemy_heroes(req.enemy_heroes)
+        live = state["gsi"].get_state()
+        if live.active:
+            state["decision"] = get_coach().evaluate(live, [])
+        _broadcast_sse()
+        return {"status": "ok", "enemy_heroes": heroes, "decision": state["decision"].model_dump()}
+
+    @app.get("/gsi/suggestions")
+    def get_gsi_suggestions():
+        return state["decision"]
+
+    @app.get("/gsi/summary")
+    def get_gsi_summary():
+        return get_coach().get_post_game_summary()
+
+    @app.get("/gsi/stream")
+    async def stream_gsi(request: Request):
+        queue: asyncio.Queue[str] = asyncio.Queue(maxsize=10)
+        state["sse_subscribers"].add(queue)
+
+        async def event_generator():
+            try:
+                yield f"data: {_build_sse_payload()}\n\n"
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        msg = await asyncio.wait_for(queue.get(), timeout=15.0)
+                        yield f"data: {msg}\n\n"
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+            finally:
+                state["sse_subscribers"].discard(queue)
+
+        return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+    @app.get("/coach", response_class=HTMLResponse)
+    def live_coach_dashboard():
+        return HTMLResponse(content=get_live_coach_html())
 
     @app.get("/gsi/config", response_class=PlainTextResponse)
     def download_gsi_config(request: Request):
