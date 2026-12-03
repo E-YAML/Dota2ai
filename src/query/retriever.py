@@ -17,6 +17,8 @@ class RetrievalResult(BaseModel):
     abilities: List[AbilityData] = Field(default_factory=list)
     items: List[ItemData] = Field(default_factory=list)
     hero_meta: List[dict] = Field(default_factory=list)
+    match_evidence: dict | None = None
+    calculated_facts: List[str] = Field(default_factory=list)
     graph_facts: List[str] = Field(default_factory=list)
     mechanic_docs: List[str] = Field(default_factory=list)
     patch_docs: List[str] = Field(default_factory=list)
@@ -190,6 +192,24 @@ class KnowledgeRetriever:
                 except Exception as e:
                     logger.debug(f"Hero meta enrichment skipped for {hero.name}: {e}")
 
+        # 6c. Post-match evidence lookup when user provides a Dota 2 Match ID (8-12 digits)
+        match_id_m = re.search(r"\b(\d{8,12})\b", question)
+        if match_id_m:
+            try:
+                from src.ingestion.opendota import OpenDotaClient
+                ev = OpenDotaClient(timeout=6.0).fetch_match_evidence(match_id_m.group(1))
+                if ev:
+                    result.match_evidence = ev
+            except Exception as e:
+                logger.debug(f"Match evidence lookup skipped: {e}")
+
+        # 6d. Deterministic combat, economy, and XP calculations
+        try:
+            from src.query.calculators import evaluate_query_calculations
+            result.calculated_facts = evaluate_query_calculations(question)
+        except Exception:
+            pass
+
         # 7. GraphRAG traversal (Cypher or LocalGraphStore)
         try:
             if self.graph and getattr(self.graph, "is_available", True):
@@ -243,6 +263,8 @@ class KnowledgeRetriever:
             or len(result.abilities) > 0
             or len(result.items) > 0
             or len(result.graph_facts) > 0
+            or result.match_evidence is not None
+            or len(result.calculated_facts) > 0
         )
         has_vectors = len(result.mechanic_docs) > 0 or len(result.patch_docs) > 0
 

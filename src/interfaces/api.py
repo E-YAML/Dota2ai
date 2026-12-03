@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import time
 from collections import defaultdict, deque
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -18,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from src.config import settings
 from src.interfaces.gsi import GSIManager, generate_gsi_cfg
+from src.interfaces.mcp import handle_mcp_request
 from src.query.engine import QueryEngine
 from src.utils.logging import get_logger
 
@@ -77,10 +79,38 @@ class SlidingWindowRateLimiter:
         return True
 
 
+class DailyQuotaGuard:
+    """Global daily request cap to protect free-tier Groq/Gemini quotas."""
+
+    def __init__(self, max_per_day: int = 500):
+        self.max_per_day = max(1, max_per_day)
+        self._day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        self._count = 0
+
+    def _rollover_if_needed(self):
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if today != self._day:
+            self._day = today
+            self._count = 0
+
+    @property
+    def used(self) -> int:
+        self._rollover_if_needed()
+        return self._count
+
+    def allow(self) -> bool:
+        self._rollover_if_needed()
+        if self._count >= self.max_per_day:
+            return False
+        self._count += 1
+        return True
+
+
 def create_app(
     engine: Optional[QueryEngine] = None,
     access_key: Optional[str] = None,
     rate_limit_per_min: Optional[int] = None,
+    daily_query_limit: Optional[int] = None,
 ) -> FastAPI:
     app = FastAPI(
         title="Dota 2 AI Assistant API",
@@ -102,7 +132,9 @@ def create_app(
         access_key if access_key is not None else (getattr(settings, "app_access_key", None) or os.getenv("APP_ACCESS_KEY"))
     )
     limit = rate_limit_per_min if rate_limit_per_min is not None else int(getattr(settings, "rate_limit_per_min", 20))
+    daily_cap = daily_query_limit if daily_query_limit is not None else int(getattr(settings, "daily_query_limit", 500))
     limiter = SlidingWindowRateLimiter(max_per_minute=limit)
+    quota_guard = DailyQuotaGuard(max_per_day=daily_cap)
 
     state = {"engine": engine, "gsi": GSIManager()}
 
@@ -120,6 +152,8 @@ def create_app(
         client_ip = request.client.host if request.client else "unknown"
         if not limiter.allow(client_ip):
             raise HTTPException(status_code=429, detail="Rate limit exceeded. Please wait a minute.")
+        if not quota_guard.allow():
+            raise HTTPException(status_code=429, detail="Global daily quota reached. Try again tomorrow.")
 
     @app.get("/health")
     def health():
@@ -134,6 +168,8 @@ def create_app(
             "graph_backend": graph_backend,
             "provider": eng.active_provider,
             "ready": eng.is_ready(),
+            "daily_requests_used": quota_guard.used,
+            "daily_requests_limit": quota_guard.max_per_day,
         }
 
     @app.post("/chat", response_model=ChatResponse, dependencies=[Depends(verify_access)])
@@ -175,6 +211,10 @@ def create_app(
     def download_gsi_config(request: Request):
         uri = str(request.url_for("receive_gsi"))
         return generate_gsi_cfg(uri=uri, token=configured_key)
+
+    @app.post("/mcp", dependencies=[Depends(verify_access)])
+    def mcp_endpoint(payload: dict, eng: QueryEngine = Depends(get_engine)):
+        return handle_mcp_request(payload, eng)
 
     @app.post("/feedback", dependencies=[Depends(verify_access)])
     def feedback(req: FeedbackRequest, eng: QueryEngine = Depends(get_engine)):

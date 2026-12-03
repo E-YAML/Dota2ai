@@ -92,6 +92,30 @@ class ContextAssembler:
             for g in result.graph_facts:
                 parts.append(f"- {g}")
 
+        if getattr(result, "calculated_facts", None):
+            parts.append("## Deterministic Calculations (Verified Math):")
+            for c in result.calculated_facts:
+                parts.append(f"- {c}")
+
+        if getattr(result, "match_evidence", None):
+            ev = result.match_evidence
+            lines = [
+                f"## Post-Match Evidence (OpenDota Match {ev.get('match_id')}):",
+                f"- Winner: **{ev.get('winner')}** | Duration: **{ev.get('duration')}** | Score: {ev.get('radiant_score')} - {ev.get('dire_score')} | Replay Parsed: {ev.get('parsed')}",
+            ]
+            if ev.get("turning_points"):
+                lines.append("- Gold Turning Points: " + "; ".join(ev["turning_points"]))
+            if ev.get("objectives"):
+                lines.append("- Key Objectives: " + ", ".join(ev["objectives"]))
+            for p in (ev.get("players") or []):
+                timings = f" | Key Timings: {', '.join(p['key_timings'])}" if p.get("key_timings") else ""
+                items_str = ", ".join(p.get("items") or [])
+                lines.append(
+                    f"- [{p['team']}] **{p['hero']}** — KDA {p['kda']}, {p['gpm']} GPM, NW {p['net_worth']}g, "
+                    f"HeroDmg {p['hero_damage']}, TowerDmg {p['tower_damage']} | Items: {items_str}{timings}"
+                )
+            parts.append("\n".join(lines))
+
         if getattr(result, "hero_meta", None):
             parts.append("## Live Meta, Popular Builds & Matchups (OpenDota):")
             for m in result.hero_meta:

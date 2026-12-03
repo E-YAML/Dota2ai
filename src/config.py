@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     app_access_key: str | None = Field(default=None, alias="APP_ACCESS_KEY")
     backend_api_url: str | None = Field(default=None, alias="BACKEND_API_URL")
     rate_limit_per_min: int = Field(default=20, alias="RATE_LIMIT_PER_MIN")
+    daily_query_limit: int = Field(default=500, alias="DAILY_QUERY_LIMIT")
 
     # Local paths (fallback & raw ingestion cache)
     data_dir: Path = BASE_DIR / "data"
@@ -92,6 +93,7 @@ except Exception:
         app_access_key = None
         backend_api_url = None
         rate_limit_per_min = 20
+        daily_query_limit = 500
         data_dir = BASE_DIR / "data"
         db_path = data_dir / "db" / "dota2.db"
         chroma_dir = data_dir / "embeddings"
