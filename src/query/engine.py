@@ -56,10 +56,11 @@ class QueryEngine:
         use_cache: bool = True,
         history: Optional[list[dict]] = None,
         session_id: Optional[str] = None,
+        live_context: str = "",
     ) -> str:
         """Full pipeline: cache check -> retrieve -> assemble context -> LLM answer."""
         answer, _, _ = self.query_with_details(
-            question, use_cache=use_cache, history=history, session_id=session_id
+            question, use_cache=use_cache, history=history, session_id=session_id, live_context=live_context
         )
         return answer
 
@@ -98,6 +99,7 @@ class QueryEngine:
         use_cache: bool = True,
         history: Optional[list[dict]] = None,
         session_id: Optional[str] = None,
+        live_context: str = "",
     ) -> tuple[str, str, any]:
         """Full pipeline returning (answer, assembled_context, retrieval_result)."""
         t0 = time.monotonic()
@@ -108,8 +110,8 @@ class QueryEngine:
         except Exception:
             pass
 
-        # Only serve direct cache when there is no prior multi-turn context
-        if not history and use_cache and current_patch and hasattr(self.db, "get_cached_answer") and self.llm.is_available:
+        # Only serve direct cache when there is no prior multi-turn or live GSI context
+        if not history and not live_context and use_cache and current_patch and hasattr(self.db, "get_cached_answer") and self.llm.is_available:
             try:
                 cached = self.db.get_cached_answer(question, current_patch)
                 if cached and cached.get("answer"):
@@ -130,7 +132,7 @@ class QueryEngine:
             except Exception as e:
                 logger.debug(f"Cache lookup skipped: {e}")
 
-        state = self.runner.run(question, history=history)
+        state = self.runner.run(question, history=history, live_context=live_context)
         self.last_trace = state.get("trace", [])
         response = state.get("answer", "")
         context = state.get("context", "")

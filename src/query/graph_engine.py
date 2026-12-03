@@ -19,6 +19,7 @@ logger = get_logger(__name__)
 class DotaQueryState(TypedDict, total=False):
     question: str
     history: list[dict]
+    live_context: str
     normalized_question: str
     intent: str
     matched_aliases: list[str]
@@ -204,7 +205,7 @@ class LangGraphQueryRunner:
 
     def _assemble_node(self, state: DotaQueryState) -> dict:
         result: RetrievalResult = state["retrieval_result"]
-        context = self.assembler.assemble(result, state["question"])
+        context = self.assembler.assemble(result, state["question"], live_context=state.get("live_context", ""))
         trace = list(state.get("trace", []))
         trace.append(f"assemble: context_chars={len(context)}")
         return {"context": context, "trace": trace}
@@ -238,5 +239,10 @@ class LangGraphQueryRunner:
         builder.add_edge("synthesize", END)
         return builder.compile()
 
-    def run(self, question: str, history: Optional[list[dict]] = None) -> DotaQueryState:
-        return self.graph.invoke({"question": question, "history": history or [], "trace": []})
+    def run(self, question: str, history: Optional[list[dict]] = None, live_context: str = "") -> DotaQueryState:
+        return self.graph.invoke({
+            "question": question,
+            "history": history or [],
+            "live_context": live_context,
+            "trace": [],
+        })

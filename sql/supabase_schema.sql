@@ -99,6 +99,15 @@ CREATE TABLE IF NOT EXISTS chat_logs (
 CREATE INDEX IF NOT EXISTS idx_chat_logs_created_at ON chat_logs (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_chat_logs_session ON chat_logs (session_id);
 
+CREATE TABLE IF NOT EXISTS hero_meta (
+    internal_name TEXT PRIMARY KEY,
+    hero_id INTEGER,
+    name TEXT NOT NULL,
+    data JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_hero_meta_name_lower ON hero_meta (lower(name));
+
 -- Lookup & Hybrid Search Indexes
 CREATE INDEX IF NOT EXISTS idx_heroes_name_lower ON heroes (lower(name));
 CREATE INDEX IF NOT EXISTS idx_abilities_name_lower ON abilities (lower(name));

@@ -16,6 +16,7 @@ class RetrievalResult(BaseModel):
     heroes: List[HeroData] = Field(default_factory=list)
     abilities: List[AbilityData] = Field(default_factory=list)
     items: List[ItemData] = Field(default_factory=list)
+    hero_meta: List[dict] = Field(default_factory=list)
     graph_facts: List[str] = Field(default_factory=list)
     mechanic_docs: List[str] = Field(default_factory=list)
     patch_docs: List[str] = Field(default_factory=list)
@@ -171,6 +172,23 @@ class KnowledgeRetriever:
                         result.abilities.append(ab)
             except Exception:
                 pass
+
+        # 6b. Enrich matched heroes with live OpenDota meta (win rate, popular items, counters)
+        if hasattr(self.db, "get_hero_meta"):
+            for hero in result.heroes[:2]:
+                try:
+                    meta = self.db.get_hero_meta(hero.name)
+                    if meta and not meta.get("popular_items") and meta.get("hero_id"):
+                        from src.ingestion.opendota import OpenDotaClient
+                        details = OpenDotaClient(timeout=4.0).fetch_hero_details(int(meta["hero_id"]))
+                        if details.get("popular_items") or details.get("best_against"):
+                            meta.update(details)
+                            if hasattr(self.db, "upsert_hero_meta"):
+                                self.db.upsert_hero_meta([meta])
+                    if meta:
+                        result.hero_meta.append(meta)
+                except Exception as e:
+                    logger.debug(f"Hero meta enrichment skipped for {hero.name}: {e}")
 
         # 7. GraphRAG traversal (Cypher or LocalGraphStore)
         try:

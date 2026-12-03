@@ -13,9 +13,11 @@ from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from src.config import settings
+from src.interfaces.gsi import GSIManager, generate_gsi_cfg
 from src.query.engine import QueryEngine
 from src.utils.logging import get_logger
 
@@ -34,6 +36,7 @@ def _clean_access_key(raw: str | None) -> Optional[str]:
 class ChatRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
     use_cache: bool = True
+    use_live_gsi: bool = True
     history: list[dict] = Field(default_factory=list)
     session_id: Optional[str] = None
 
@@ -101,7 +104,7 @@ def create_app(
     limit = rate_limit_per_min if rate_limit_per_min is not None else int(getattr(settings, "rate_limit_per_min", 20))
     limiter = SlidingWindowRateLimiter(max_per_minute=limit)
 
-    state = {"engine": engine}
+    state = {"engine": engine, "gsi": GSIManager()}
 
     def get_engine() -> QueryEngine:
         if state["engine"] is None:
@@ -135,8 +138,13 @@ def create_app(
 
     @app.post("/chat", response_model=ChatResponse, dependencies=[Depends(verify_access)])
     def chat(req: ChatRequest, eng: QueryEngine = Depends(get_engine)):
+        live_ctx = state["gsi"].format_context() if req.use_live_gsi else ""
         answer, context, result = eng.query_with_details(
-            req.question, use_cache=req.use_cache, history=req.history, session_id=req.session_id
+            req.question,
+            use_cache=req.use_cache,
+            history=req.history,
+            session_id=req.session_id,
+            live_context=live_ctx,
         )
         stats = eng.get_stats()
         current_patch = (result.current_patch if result and result.current_patch else stats.get("current_patch", ""))
@@ -149,6 +157,24 @@ def create_app(
             context=context,
             provider=eng.active_provider,
         )
+
+    @app.post("/gsi")
+    def receive_gsi(payload: dict):
+        if configured_key:
+            auth_token = (payload.get("auth") or {}).get("token")
+            if auth_token != configured_key:
+                raise HTTPException(status_code=401, detail="Invalid GSI auth token.")
+        live = state["gsi"].update(payload)
+        return {"status": "ok", "active": live.active, "hero": live.hero_name, "clock": live.clock_display}
+
+    @app.get("/gsi")
+    def get_gsi_state():
+        return state["gsi"].get_state()
+
+    @app.get("/gsi/config", response_class=PlainTextResponse)
+    def download_gsi_config(request: Request):
+        uri = str(request.url_for("receive_gsi"))
+        return generate_gsi_cfg(uri=uri, token=configured_key)
 
     @app.post("/feedback", dependencies=[Depends(verify_access)])
     def feedback(req: FeedbackRequest, eng: QueryEngine = Depends(get_engine)):

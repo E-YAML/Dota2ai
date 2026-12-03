@@ -527,6 +527,45 @@ class SupabaseGameStore:
                         "patch_version", "confidence", "provider", "from_cache", "latency_ms", "created_at"]
                 return [dict(zip(cols, row)) for row in cur.fetchall()]
 
+    def upsert_hero_meta(self, meta_entries: list[dict]):
+        if not meta_entries:
+            return
+        rows = [
+            (entry["internal_name"], entry.get("hero_id"), entry["name"], json.dumps(entry))
+            for entry in meta_entries
+        ]
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.executemany(
+                    """
+                    INSERT INTO hero_meta (internal_name, hero_id, name, data, updated_at)
+                    VALUES (%s, %s, %s, %s::jsonb, NOW())
+                    ON CONFLICT (internal_name) DO UPDATE SET
+                        hero_id = EXCLUDED.hero_id,
+                        name = EXCLUDED.name,
+                        data = EXCLUDED.data,
+                        updated_at = NOW()
+                    """,
+                    rows,
+                )
+            conn.commit()
+
+    def get_hero_meta(self, name: str) -> Optional[dict]:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT data FROM hero_meta
+                    WHERE lower(name) = %s OR lower(internal_name) = %s
+                    LIMIT 1
+                    """,
+                    (name.lower(), name.lower()),
+                )
+                row = cur.fetchone()
+                if row:
+                    return row[0] if isinstance(row[0], dict) else json.loads(row[0])
+        return None
+
     def get_stats(self) -> dict:
         with self._connect() as conn:
             with conn.cursor() as cur:

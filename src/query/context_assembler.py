@@ -3,11 +3,14 @@ from src.query.retriever import RetrievalResult
 
 
 class ContextAssembler:
-    def assemble(self, result: RetrievalResult, question: str) -> str:
+    def assemble(self, result: RetrievalResult, question: str, live_context: str = "") -> str:
         parts = []
 
         if result.current_patch:
             parts.append(f"## Current Patch: {result.current_patch}")
+
+        if live_context:
+            parts.append(f"## Live In-Game State (Dota 2 GSI):\n{live_context}")
 
         if result.heroes:
             parts.append("## Relevant Hero Data:")
@@ -88,6 +91,32 @@ class ContextAssembler:
             parts.append("## Knowledge Graph Facts (Interactions, Upgrades & Rules):")
             for g in result.graph_facts:
                 parts.append(f"- {g}")
+
+        if getattr(result, "hero_meta", None):
+            parts.append("## Live Meta, Popular Builds & Matchups (OpenDota):")
+            for m in result.hero_meta:
+                lines = [f"**{m.get('name', 'Hero')}**"]
+                if m.get("pub_win_rate") is not None:
+                    lines.append(f"- Pub Win Rate: {m['pub_win_rate']}% ({m.get('pub_pick', 0)} picks)")
+                if m.get("immortal_win_rate") is not None:
+                    lines.append(f"- High-MMR (Immortal) Win Rate: {m['immortal_win_rate']}%")
+                if m.get("pro_win_rate") is not None:
+                    lines.append(f"- Pro Win Rate: {m['pro_win_rate']}% ({m.get('pro_pick', 0)} picks, {m.get('pro_ban', 0)} bans)")
+                pop = m.get("popular_items") or {}
+                for phase_key, label in (
+                    ("early_game_items", "Early Items"),
+                    ("mid_game_items", "Mid Items"),
+                    ("late_game_items", "Late Items"),
+                ):
+                    if pop.get(phase_key):
+                        lines.append(f"- Popular {label}: {', '.join(pop[phase_key][:5])}")
+                if m.get("best_against"):
+                    best = ", ".join(f"{x['hero']} ({x['win_rate']}%)" for x in m["best_against"][:4])
+                    lines.append(f"- Strong Against: {best}")
+                if m.get("worst_against"):
+                    worst = ", ".join(f"{x['hero']} ({x['win_rate']}%)" for x in m["worst_against"][:4])
+                    lines.append(f"- Countered By: {worst}")
+                parts.append("\n".join(lines))
 
         if result.mechanic_docs:
             parts.append("## Game Mechanics (from knowledge base):")

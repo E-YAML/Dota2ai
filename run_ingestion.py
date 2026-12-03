@@ -25,8 +25,15 @@ from src.ingestion.dotaconstants import (
     parse_items,
     parse_patch_notes,
 )
+from src.ingestion.gametracking_vdf import (
+    apply_vdf_overrides,
+    extract_ability_overrides_from_vdf,
+    extract_item_overrides_from_vdf,
+    fetch_gametracking_vdf,
+)
 from src.ingestion.graph_extractor import PatchGraphExtractor
 from src.ingestion.liquipedia import fetch_liquipedia_mechanics
+from src.ingestion.opendota import OpenDotaClient
 from src.ingestion.valve_patches import (
     fetch_latest_valve_patch_version,
     fetch_valve_patch_payload,
@@ -44,6 +51,8 @@ def run_pipeline(
     with_valve: bool = False,
     with_liquipedia: bool = False,
     extract_graph: bool = False,
+    with_meta: bool = False,
+    with_vdf: bool = False,
 ):
     console.print("\n[bold cyan]== Dota 2 AI Assistant -- Data Ingestion Pipeline ==[/bold cyan]\n")
 
@@ -59,6 +68,14 @@ def run_pipeline(
 
     items = parse_items(repo_dir)
     console.print(f"  [green][OK][/green] Parsed {len(items)} items")
+
+    if with_vdf:
+        ab_vdf = fetch_gametracking_vdf("npc_abilities.txt")
+        it_vdf = fetch_gametracking_vdf("items.txt")
+        ab_ov = extract_ability_overrides_from_vdf(ab_vdf) if ab_vdf else {}
+        it_ov = extract_item_overrides_from_vdf(it_vdf) if it_vdf else {}
+        ab_cnt, it_cnt = apply_vdf_overrides(heroes, items, ab_ov, it_ov)
+        console.print(f"  [green][OK][/green] Applied GameTracking VDF overrides ({ab_cnt} abilities, {it_cnt} items)")
 
     patch_notes = parse_patch_notes(repo_dir)
     current_patch = get_latest_patch(repo_dir)
@@ -88,6 +105,14 @@ def run_pipeline(
     db.set_current_patch(current_patch)
     alias_count = db.seed_aliases() if hasattr(db, "seed_aliases") else 0
     console.print(f"  [green][OK][/green] Database updated ({db.get_stats().get('backend', 'sqlite')}), seeded {alias_count} aliases\n")
+
+    if with_meta and hasattr(db, "upsert_hero_meta"):
+        console.print("[bold]Step 3b:[/bold] Fetching OpenDota live hero meta stats...")
+        od = OpenDotaClient()
+        meta_rows = od.fetch_hero_stats()
+        if meta_rows:
+            db.upsert_hero_meta(meta_rows)
+        console.print(f"  [green][OK][/green] Stored OpenDota meta stats for {len(meta_rows)} heroes\n")
 
     # Step 4: Index in vector store (patch history + mechanics.json + optional Liquipedia)
     console.print("[bold]Step 4:[/bold] Indexing in vector store...")
@@ -162,6 +187,8 @@ def main():
     parser = argparse.ArgumentParser(description="Run Dota 2 AI Assistant ingestion pipeline.")
     parser.add_argument("--with-valve", action="store_true", help="Fetch latest patch notes from Valve's official datafeed.")
     parser.add_argument("--with-liquipedia", action="store_true", help="Fetch mechanics pages from Liquipedia.")
+    parser.add_argument("--with-meta", action="store_true", help="Fetch live hero meta stats from OpenDota.")
+    parser.add_argument("--with-vdf", action="store_true", help="Apply live Valve VDF overrides from GameTracking-Dota2.")
     parser.add_argument("--extract-graph", action="store_true", help="Run LLM-assisted patch graph extraction.")
     parser.add_argument("--full", action="store_true", help="Enable all external patch-day and mechanics sources.")
     args = parser.parse_args()
@@ -170,6 +197,8 @@ def main():
         with_valve=args.with_valve or args.full,
         with_liquipedia=args.with_liquipedia or args.full,
         extract_graph=args.extract_graph or args.full,
+        with_meta=args.with_meta or args.full,
+        with_vdf=args.with_vdf or args.full,
     )
 
 

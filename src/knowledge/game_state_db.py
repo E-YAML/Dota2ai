@@ -108,6 +108,15 @@ class GameStateDB:
                 )
             ''')
             cursor.execute('''
+                CREATE TABLE IF NOT EXISTS hero_meta (
+                    internal_name TEXT PRIMARY KEY,
+                    hero_id INTEGER,
+                    name TEXT NOT NULL,
+                    data JSON,
+                    updated_at TEXT
+                )
+            ''')
+            cursor.execute('''
                 CREATE TABLE IF NOT EXISTS meta (
                     key TEXT PRIMARY KEY,
                     value TEXT
@@ -446,6 +455,36 @@ class GameStateDB:
             cols = ["id", "session_id", "question", "rewritten_question", "answer",
                     "patch_version", "confidence", "provider", "from_cache", "latency_ms", "created_at"]
             return [dict(zip(cols, row)) for row in cursor.fetchall()]
+
+    def upsert_hero_meta(self, meta_entries: list[dict]):
+        if not meta_entries:
+            return
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            for entry in meta_entries:
+                cursor.execute('''
+                    INSERT OR REPLACE INTO hero_meta (internal_name, hero_id, name, data, updated_at)
+                    VALUES (?, ?, ?, ?, datetime('now'))
+                ''', (
+                    entry["internal_name"],
+                    entry.get("hero_id"),
+                    entry["name"],
+                    json.dumps(entry),
+                ))
+            conn.commit()
+
+    def get_hero_meta(self, name: str) -> Optional[dict]:
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT data FROM hero_meta
+                WHERE lower(name) = ? OR lower(internal_name) = ?
+                LIMIT 1
+            ''', (name.lower(), name.lower()))
+            row = cursor.fetchone()
+            if row:
+                return json.loads(row[0]) if isinstance(row[0], str) else row[0]
+        return None
 
     def get_stats(self) -> dict:
         """Get database statistics."""
