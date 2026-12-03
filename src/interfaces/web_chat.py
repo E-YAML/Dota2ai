@@ -1,4 +1,5 @@
 """Minimal, modern Streamlit chat interface for Dota 2 AI Assistant."""
+import inspect
 import os
 import sys
 import uuid
@@ -111,7 +112,7 @@ def _get_access_key() -> str | None:
 
 
 @st.cache_resource(show_spinner=False)
-def _get_shared_engine() -> QueryEngine:
+def _get_shared_engine(_version: str = "2.2") -> QueryEngine:
     """Initialize QueryEngine once per server process to eliminate cold-start lag."""
     return QueryEngine()
 
@@ -168,7 +169,13 @@ def _send_query(
             )
 
     engine = _get_shared_engine()
-    response, context, result = engine.query_with_details(prompt, history=recent_history, session_id=session_id)
+    params = inspect.signature(engine.query_with_details).parameters
+    kwargs = {}
+    if "history" in params:
+        kwargs["history"] = recent_history
+    if "session_id" in params:
+        kwargs["session_id"] = session_id
+    response, context, result = engine.query_with_details(prompt, **kwargs)
     graph_facts = result.graph_facts if result else []
     trace = list(getattr(engine, "last_trace", []))
     return response, context, graph_facts, trace
