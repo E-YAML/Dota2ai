@@ -95,6 +95,34 @@ class TestPhase11LiveCoach(unittest.TestCase):
         summary = coach.get_post_game_summary()
         self.assertEqual(len(summary["critical_moments"]), 1)
 
+    def test_overextended_night_warning_and_auto_opendota_meta(self):
+        mock_od = MagicMock()
+        mock_od.fetch_hero_details.return_value = {
+            "popular_items": {"early_game_items": ["Power Treads", "Battle Fury"]},
+            "best_against": [],
+            "worst_against": [],
+        }
+        coach = LiveCoach(opendota=mock_od, confidence_threshold=0.65)
+        with unittest.mock.patch.object(coach, "_resolve_hero_id", return_value=2):
+            state = LiveMatchState(
+                active=True,
+                hero_name="Axe",
+                level=8,
+                clock_time=450,
+                clock_display="07:30",
+                daytime=False,
+                map_zone="Dire Side",
+                overextended=True,
+                enemy_heroes=["Lion", "Puck"],
+                game_mode="turbo",
+            )
+            ev_start = LiveEvent(event_type="match_start", summary="Match tracking active", clock_time=450)
+            ev_over = LiveEvent(event_type="overextended", summary="Entered enemy territory", clock_time=450)
+            decision = coach.evaluate(state, events=[ev_start, ev_over], now=300.0)
+            self.assertFalse(decision.silent)
+            self.assertEqual(decision.suggestions[0].title, "Watch Nighttime Ganks")
+            mock_od.fetch_hero_details.assert_called_once_with(2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,6 +20,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from src.config import settings
+from src.ingestion.opendota import OpenDotaClient
 from src.interfaces.gsi import GSIManager, generate_gsi_cfg
 from src.interfaces.live_coach_ui import get_live_coach_html
 from src.interfaces.mcp import handle_mcp_request
@@ -111,7 +112,14 @@ class DailyQuotaGuard:
 
 
 class MatchupRequest(BaseModel):
-    enemy_heroes: list[str] = Field(default_factory=list, max_length=5)
+    enemy_heroes: Optional[list[str]] = Field(default=None, max_length=5)
+    role: Optional[str] = None
+    lane: Optional[str] = None
+    game_mode: Optional[str] = None
+
+
+class PostMatchReviewRequest(BaseModel):
+    match_id: int = Field(..., gt=0)
 
 
 def create_app(
@@ -163,6 +171,7 @@ def create_app(
             state["coach"] = LiveCoach(
                 llm=getattr(eng, "llm", None),
                 graph=getattr(eng, "graph", None),
+                opendota=OpenDotaClient(),
             )
         return state["coach"]
 
@@ -266,12 +275,26 @@ def create_app(
 
     @app.post("/gsi/matchup")
     def set_gsi_matchup(req: MatchupRequest):
-        heroes = state["gsi"].set_enemy_heroes(req.enemy_heroes)
+        heroes = (
+            state["gsi"].set_enemy_heroes(req.enemy_heroes)
+            if req.enemy_heroes is not None
+            else state["gsi"].get_state().enemy_heroes
+        )
+        player_ctx = state["gsi"].set_player_context(
+            role=req.role,
+            lane=req.lane,
+            game_mode=req.game_mode,
+        )
         live = state["gsi"].get_state()
         if live.active:
             state["decision"] = get_coach().evaluate(live, [])
         _broadcast_sse()
-        return {"status": "ok", "enemy_heroes": heroes, "decision": state["decision"].model_dump()}
+        return {
+            "status": "ok",
+            "enemy_heroes": heroes,
+            "player_context": player_ctx,
+            "decision": state["decision"].model_dump(),
+        }
 
     @app.get("/gsi/suggestions")
     def get_gsi_suggestions():
@@ -280,6 +303,33 @@ def create_app(
     @app.get("/gsi/summary")
     def get_gsi_summary():
         return get_coach().get_post_game_summary()
+
+    @app.post("/gsi/review")
+    def post_match_review(req: PostMatchReviewRequest):
+        coach = get_coach()
+        summary = coach.get_post_game_summary()
+        od = getattr(coach, "opendota", None) or OpenDotaClient()
+        evidence = od.fetch_match_evidence(req.match_id)
+
+        takeaway = ""
+        llm = getattr(coach, "llm", None)
+        if evidence and llm and getattr(llm, "is_available", False) and hasattr(llm, "ask_fast"):
+            try:
+                takeaway = llm.ask_fast(
+                    "You are a Dota 2 post-match coach. Give 3 concise bullet takeaways comparing live coaching compliance vs actual match stats.",
+                    f"Coach Summary: {json.dumps(summary)}\nMatch Evidence:\n{evidence[:2000]}",
+                    max_tokens=220,
+                )
+            except Exception as e:
+                logger.warning(f"Post-match review LLM failed: {e}")
+
+        return {
+            "status": "ok",
+            "match_id": req.match_id,
+            "coach_summary": summary,
+            "match_evidence": evidence,
+            "takeaway": takeaway,
+        }
 
     @app.get("/gsi/stream")
     async def stream_gsi(request: Request):

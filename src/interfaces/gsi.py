@@ -66,6 +66,13 @@ class LiveMatchState(BaseModel):
     abilities: list[AbilityState] = Field(default_factory=list)
     draft: DraftState = Field(default_factory=DraftState)
     enemy_heroes: list[str] = Field(default_factory=list)
+    xpos: Optional[int] = None
+    ypos: Optional[int] = None
+    map_zone: str = ""
+    overextended: bool = False
+    role: str = ""
+    lane: str = ""
+    game_mode: str = "all_pick"
     alerts: list[str] = Field(default_factory=list)
     updated_at: float = 0.0
 
@@ -74,6 +81,35 @@ def _format_clock(seconds: int) -> str:
     sign = "-" if seconds < 0 else ""
     s = abs(int(seconds))
     return f"{sign}{s // 60:02d}:{s % 60:02d}"
+
+
+def _classify_map_zone(
+    xpos: Optional[int],
+    ypos: Optional[int],
+    team_name: str,
+) -> tuple[str, bool]:
+    """Classify Dota 2 world coordinates (~[-8200, 8200]) into map zone & overextension."""
+    if xpos is None or ypos is None:
+        return "", False
+    diag = xpos + ypos
+    if xpos < -4400 and ypos < -4400:
+        zone = "Radiant Base"
+    elif xpos > 4400 and ypos > 4400:
+        zone = "Dire Base"
+    elif abs(diag) <= 1400:
+        zone = "River / Mid"
+    elif diag < -1400:
+        zone = "Radiant Side"
+    else:
+        zone = "Dire Side"
+
+    team = team_name.lower()
+    overextended = False
+    if team == "radiant" and zone in {"Dire Side", "Dire Base"}:
+        overextended = True
+    elif team == "dire" and zone in {"Radiant Side", "Radiant Base"}:
+        overextended = True
+    return zone, overextended
 
 
 def _clean_entity_name(raw: str) -> str:
@@ -215,6 +251,10 @@ def parse_gsi_payload(payload: dict[str, Any]) -> LiveMatchState:
     elif team_name == "dire" and draft.radiant_picks:
         enemy_heroes = list(draft.radiant_picks)
 
+    xpos = int(hero_data["xpos"]) if hero_data.get("xpos") is not None else None
+    ypos = int(hero_data["ypos"]) if hero_data.get("ypos") is not None else None
+    map_zone, overextended = _classify_map_zone(xpos, ypos, team_name)
+
     state = LiveMatchState(
         active=bool(map_data or hero_data),
         game_state=str(map_data.get("game_state") or ""),
@@ -247,6 +287,10 @@ def parse_gsi_payload(payload: dict[str, Any]) -> LiveMatchState:
         abilities=abilities,
         draft=draft,
         enemy_heroes=enemy_heroes,
+        xpos=xpos,
+        ypos=ypos,
+        map_zone=map_zone,
+        overextended=overextended,
         updated_at=time.time(),
     )
     state.alerts = compute_live_alerts(state)
@@ -365,6 +409,17 @@ def detect_state_events(
                 )
             )
 
+    if curr.alive and curr.overextended and not prev.overextended and curr.clock_time >= 360:
+        events.append(
+            LiveEvent(
+                event_type="overextended",
+                summary=f"Entered enemy territory ({curr.map_zone}) at {curr.clock_display} ({'Day' if curr.daytime else 'Night'}).",
+                clock_time=curr.clock_time,
+                details={"map_zone": curr.map_zone, "daytime": curr.daytime},
+                timestamp=now,
+            )
+        )
+
     return events, new_milestone
 
 
@@ -377,9 +432,33 @@ class GSIManager:
         self._state: LiveMatchState = LiveMatchState()
         self._previous_state: Optional[LiveMatchState] = None
         self._manual_enemy_heroes: list[str] = []
+        self._role: str = ""
+        self._lane: str = ""
+        self._game_mode: str = "all_pick"
         self._last_events: list[LiveEvent] = []
         self._event_history: list[LiveEvent] = []
         self._gold_milestone: int = 0
+
+    def set_player_context(
+        self,
+        role: Optional[str] = None,
+        lane: Optional[str] = None,
+        game_mode: Optional[str] = None,
+    ) -> dict[str, str]:
+        """Set player role, lane, and game mode (all_pick or turbo)."""
+        if role is not None:
+            self._role = role.strip()
+        if lane is not None:
+            self._lane = lane.strip()
+        if game_mode is not None:
+            gm = game_mode.strip().lower()
+            if gm in {"all_pick", "turbo"}:
+                self._game_mode = gm
+        if self._state.active:
+            self._state.role = self._role
+            self._state.lane = self._lane
+            self._state.game_mode = self._game_mode
+        return {"role": self._role, "lane": self._lane, "game_mode": self._game_mode}
 
     def set_enemy_heroes(self, heroes: list[str]) -> list[str]:
         """Set or update the 5-hero enemy lineup manually (when GSI draft is unavailable)."""
@@ -399,6 +478,10 @@ class GSIManager:
             new_state.enemy_heroes = list(self._manual_enemy_heroes)
         elif new_state.enemy_heroes:
             self._manual_enemy_heroes = list(new_state.enemy_heroes)
+
+        new_state.role = self._role
+        new_state.lane = self._lane
+        new_state.game_mode = self._game_mode
 
         events, self._gold_milestone = detect_state_events(
             self._previous_state, new_state, self._gold_milestone
@@ -446,6 +529,10 @@ class GSIManager:
             lines.append(f"- Current Inventory: {', '.join(s.items)}")
         if s.enemy_heroes:
             lines.append(f"- Enemy Lineup: {', '.join(s.enemy_heroes)}")
+        if s.role or s.lane or s.game_mode:
+            lines.append(f"- Mode/Role/Lane: {s.game_mode} | Role: {s.role or 'Unset'} | Lane: {s.lane or 'Unset'}")
+        if s.map_zone:
+            lines.append(f"- Map Zone: {s.map_zone}{' (Deep in Enemy Side)' if s.overextended else ''}")
         if s.roshan_state:
             lines.append(f"- Roshan State: {s.roshan_state}")
         if s.alerts:

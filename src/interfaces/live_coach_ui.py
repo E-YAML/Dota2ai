@@ -115,13 +115,34 @@ def get_live_coach_html() -> str:
         <div class="stat"><div class="label">K / D / A</div><div id="st-kda" class="val">0 / 0 / 0</div></div>
       </div>
       <div id="st-items" class="chips"></div>
+      <div id="st-zone" class="chips"></div>
     </div>
 
     <div class="card">
-      <h2>Enemy Lineup (5-Hero Draft)</h2>
+      <h2>Match Context (Mode / Role / Lane &amp; Enemy Lineup)</h2>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+        <select id="mode-select" style="background:#0f1520;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 10px;">
+          <option value="all_pick">All Pick</option>
+          <option value="turbo">Turbo</option>
+        </select>
+        <select id="role-select" style="background:#0f1520;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 10px;">
+          <option value="">Role (Auto)</option>
+          <option value="Pos 1 Carry">Pos 1 Carry</option>
+          <option value="Pos 2 Mid">Pos 2 Mid</option>
+          <option value="Pos 3 Offlane">Pos 3 Offlane</option>
+          <option value="Pos 4 Soft Support">Pos 4 Soft Support</option>
+          <option value="Pos 5 Hard Support">Pos 5 Hard Support</option>
+        </select>
+        <select id="lane-select" style="background:#0f1520;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 10px;">
+          <option value="">Lane (Auto)</option>
+          <option value="Safelane">Safelane</option>
+          <option value="Mid">Mid</option>
+          <option value="Offlane">Offlane</option>
+        </select>
+      </div>
       <form id="matchup-form" class="matchup-form">
         <input id="enemy-input" type="text" placeholder="e.g. Lion, Puck, Axe, Juggernaut, Crystal Maiden" />
-        <button type="submit">Update Enemies</button>
+        <button type="submit">Save Context</button>
       </form>
       <div id="enemy-chips" class="chips"></div>
     </div>
@@ -140,6 +161,15 @@ def get_live_coach_html() -> str:
         </div>
         <div id="compliance-box" class="chips" style="margin-top: 12px;"></div>
       </div>
+    </div>
+
+    <div class="card">
+      <h2>Post-Match OpenDota Review</h2>
+      <form id="review-form" class="matchup-form">
+        <input id="match-id-input" type="number" placeholder="Paste Dota 2 Match ID after game ends..." />
+        <button type="submit">Review Match</button>
+      </form>
+      <div id="review-output" style="margin-top:10px;font-size:0.86rem;color:#cbd5e1;white-space:pre-wrap;"></div>
     </div>
   </div>
 
@@ -212,6 +242,14 @@ def get_live_coach_html() -> str:
       const itemsEl = document.getElementById("st-items");
       itemsEl.innerHTML = (st.items || []).map(i => `<span class="chip">${i}</span>`).join("");
 
+      const zoneEl = document.getElementById("st-zone");
+      const zoneChips = [];
+      if (st.map_zone) zoneChips.push(`<span class="chip">Zone: ${st.map_zone}${st.overextended ? " (Enemy Side)" : ""}</span>`);
+      if (st.game_mode) zoneChips.push(`<span class="chip">Mode: ${st.game_mode}</span>`);
+      if (st.role) zoneChips.push(`<span class="chip">${st.role}</span>`);
+      if (st.lane) zoneChips.push(`<span class="chip">${st.lane}</span>`);
+      zoneEl.innerHTML = zoneChips.join("");
+
       const enemyEl = document.getElementById("enemy-chips");
       enemyEl.innerHTML = (st.enemy_heroes || []).map(h => `<span class="chip">${h}</span>`).join("");
 
@@ -258,10 +296,15 @@ def get_live_coach_html() -> str:
       e.preventDefault();
       const raw = document.getElementById("enemy-input").value || "";
       const heroes = raw.split(",").map(s => s.trim()).filter(Boolean).slice(0, 5);
+      const role = document.getElementById("role-select").value;
+      const lane = document.getElementById("lane-select").value;
+      const game_mode = document.getElementById("mode-select").value;
+      const payload = { role, lane, game_mode };
+      if (heroes.length > 0) payload.enemy_heroes = heroes;
       const resp = await fetch("/gsi/matchup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enemy_heroes: heroes }),
+        body: JSON.stringify(payload),
       });
       if (resp.ok) {
         const latest = await fetch("/gsi");
@@ -269,6 +312,25 @@ def get_live_coach_html() -> str:
         if (latest.ok && sugg.ok) {
           renderPayload({ state: await latest.json(), decision: await sugg.json() });
         }
+      }
+    });
+
+    document.getElementById("review-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const matchId = parseInt(document.getElementById("match-id-input").value || "0", 10);
+      const out = document.getElementById("review-output");
+      if (!matchId) return;
+      out.textContent = "Fetching OpenDota replay data & coaching audit...";
+      const resp = await fetch("/gsi/review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ match_id: matchId }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        out.textContent = data.takeaway || data.match_evidence || JSON.stringify(data.coach_summary, null, 2);
+      } else {
+        out.textContent = "Failed to fetch match review.";
       }
     });
 

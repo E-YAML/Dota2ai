@@ -102,6 +102,20 @@ class LiveCoach:
         self._category_penalty.clear()
         self._last_critical_key = ""
 
+    def _resolve_hero_id(self, hero_name: str) -> Optional[int]:
+        try:
+            from src.config import settings
+            from src.ingestion.valve_patches import load_id_maps
+
+            hero_map = load_id_maps(settings.dotaconstants_dir).get("heroes", {})
+            target = hero_name.strip().lower()
+            for hid, name in hero_map.items():
+                if str(name).strip().lower() == target:
+                    return int(hid)
+        except Exception:
+            pass
+        return None
+
     def warm_hero_meta(self, hero_name: str, hero_id: Optional[int] = None) -> dict[str, Any]:
         """Cache OpenDota popular items & matchups once per hero for live grounding."""
         if not hero_name:
@@ -109,7 +123,11 @@ class LiveCoach:
         key = hero_name.lower()
         if key in self._hero_meta_cache:
             return self._hero_meta_cache[key]
-        if not self.opendota or hero_id is None:
+        if not self.opendota:
+            return {}
+        if hero_id is None:
+            hero_id = self._resolve_hero_id(hero_name)
+        if hero_id is None:
             return {}
         try:
             details = self.opendota.fetch_hero_details(hero_id)
@@ -252,13 +270,23 @@ class LiveCoach:
 
         meta = self._hero_meta_cache.get(state.hero_name.lower(), {})
         pop_items = meta.get("popular_items", {})
-        phase_key = "early_game_items" if state.clock_time < 900 else ("mid_game_items" if state.clock_time < 1800 else "late_game_items")
+        early_end, mid_end = (480, 960) if state.game_mode == "turbo" else (900, 1800)
+        phase_key = (
+            "early_game_items"
+            if state.clock_time < early_end
+            else ("mid_game_items" if state.clock_time < mid_end else "late_game_items")
+        )
         pop_phase = ", ".join(pop_items.get(phase_key, [])[:5]) or "None"
+        role_str = state.role or "Unset"
+        lane_str = state.lane or "Unset"
+        zone_str = f"{state.map_zone}{' (Deep Enemy Side)' if state.overextended else ''}" if state.map_zone else "Unknown"
 
         prompt = (
             f"Category: {category}\n"
             f"Event: {event.summary}\n"
-            f"Hero: {state.hero_name} Lv {state.level} | HP: {state.health_pct}% | Mana: {state.mana_pct}% | Ult: {ult_status} | Clock: {state.clock_display} | Gold: {state.gold}g\n"
+            f"Mode: {state.game_mode} | Role: {role_str} | Lane: {lane_str}\n"
+            f"Hero: {state.hero_name} Lv {state.level} | HP: {state.health_pct}% | Mana: {state.mana_pct}% | Ult: {ult_status} | Clock: {state.clock_display} ({'Day' if state.daytime else 'Night'}) | Gold: {state.gold}g\n"
+            f"Map Zone: {zone_str}\n"
             f"Abilities: {abilities_str}\n"
             f"Items: {items_str}\n"
             f"Popular {phase_key}: {pop_phase}\n"
@@ -312,8 +340,16 @@ class LiveCoach:
                     f"You have {state.ability_points} unspent point(s); advancing {best.name} spikes your impact.",
                     best.name,
                 )
+        elif category == "threat" and event.event_type == "overextended":
+            if not state.daytime and state.enemy_heroes:
+                return (
+                    "Watch Nighttime Ganks",
+                    f"Deep in {state.map_zone} during night vs. {', '.join(state.enemy_heroes[:2])} — keep vision or back up.",
+                    "",
+                )
         elif category == "threat" and event.event_type == "death":
-            if state.deaths >= 2 and state.clock_time < 1200 and not any("magic stick" in it or "magic wand" in it or "infused raindrops" in it for it in items_lower):
+            early_cutoff = 600 if state.game_mode == "turbo" else 1200
+            if state.deaths >= 2 and state.clock_time < early_cutoff and not any("magic stick" in it or "magic wand" in it or "infused raindrops" in it for it in items_lower):
                 return (
                     "Add Early Survivability",
                     f"{state.deaths} deaths before 20:00 — consider Wand, Raindrops, or Bracer/Cloak.",
@@ -415,11 +451,15 @@ class LiveCoach:
                 compliance_stats=self.get_compliance_stats(),
             )
 
+        if any(e.event_type == "match_start" for e in events) and state.hero_name:
+            self.warm_hero_meta(state.hero_name)
+
         event_to_category = {
             "level_up": "skill",
             "gold_threshold": "item",
             "item_purchased": "item",
             "death": "threat",
+            "overextended": "threat",
         }
 
         graph_facts = self._fetch_graph_facts(state)

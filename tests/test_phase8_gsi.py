@@ -232,6 +232,56 @@ class TestPhase8GSI(unittest.TestCase):
         self.assertEqual(coach_page.status_code, 200)
         self.assertIn('new EventSource("/gsi/stream")', coach_page.text)
         self.assertIn("speechSynthesis", coach_page.text)
+        self.assertIn("/gsi/review", coach_page.text)
+
+    def test_map_zone_role_lane_turbo_and_post_match_review(self):
+        mock_engine = MagicMock()
+        mock_engine.active_provider = "Groq"
+        mock_engine.is_ready.return_value = True
+        mock_engine.last_trace = []
+        mock_engine.llm = None
+        mock_engine.graph = None
+        mock_engine.get_stats.return_value = {"current_patch": "7.42a"}
+
+        app = create_app(engine=mock_engine, access_key="secret123", rate_limit_per_min=30)
+        client = TestClient(app)
+
+        r_ctx = client.post(
+            "/gsi/matchup",
+            json={
+                "enemy_heroes": ["Lion", "Axe"],
+                "role": "Pos 1 Carry",
+                "lane": "Safelane",
+                "game_mode": "turbo",
+            },
+        )
+        self.assertEqual(r_ctx.status_code, 200)
+        self.assertEqual(r_ctx.json()["player_context"]["game_mode"], "turbo")
+
+        # Tick with xpos/ypos on Dire side as Radiant -> overextended=True
+        r_gsi = client.post(
+            "/gsi",
+            json={
+                "auth": {"token": "secret123"},
+                "map": {"clock_time": 420, "daytime": False},
+                "player": {"team_name": "radiant", "gold": 1200},
+                "hero": {"name": "npc_dota_hero_juggernaut", "level": 8, "alive": True, "xpos": 3200, "ypos": 2500},
+            },
+        )
+        self.assertEqual(r_gsi.status_code, 200)
+        st = client.get("/gsi").json()
+        self.assertEqual(st["map_zone"], "Dire Side")
+        self.assertTrue(st["overextended"])
+        self.assertEqual(st["role"], "Pos 1 Carry")
+        self.assertEqual(st["game_mode"], "turbo")
+
+        # Post-match review endpoint (with mocked OpenDotaClient)
+        from unittest.mock import patch
+        with patch("src.interfaces.api.OpenDotaClient.fetch_match_evidence", return_value="Match 123456: Radiant Win"):
+            r_rev = client.post("/gsi/review", json={"match_id": 123456})
+        self.assertEqual(r_rev.status_code, 200)
+        self.assertEqual(r_rev.json()["match_id"], 123456)
+        self.assertIn("Match 123456", r_rev.json()["match_evidence"])
 
 
 if __name__ == "__main__":
