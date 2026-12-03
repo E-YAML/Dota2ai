@@ -1,10 +1,4 @@
-"""Streamlit chat interface for Dota 2 AI Assistant.
-
-Supports two modes:
-1. Thin-client mode (when BACKEND_API_URL is set): calls FastAPI backend over HTTP
-   so Streamlit Community Cloud stays lightweight with minimal RAM.
-2. Direct local mode (default): runs QueryEngine in-process.
-"""
+"""Minimal, modern Streamlit chat interface for Dota 2 AI Assistant."""
 import os
 import sys
 import httpx
@@ -25,13 +19,83 @@ from src.config import settings
 from src.query.engine import QueryEngine
 
 
+CUSTOM_CSS = """
+<style>
+/* Clean centered container & minimal spacing */
+.block-container {
+    max-width: 820px;
+    padding-top: 2rem;
+    padding-bottom: 3rem;
+}
+/* Hide default Streamlit chrome clutter */
+#MainMenu {visibility: hidden;}
+footer {visibility: hidden;}
+header[data-testid="stHeader"] {background: transparent;}
+
+/* Minimal header & status pill */
+.dota-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 0.75rem;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+    margin-bottom: 1.25rem;
+}
+.dota-title {
+    font-size: 1.55rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    margin: 0;
+}
+.dota-subtitle {
+    font-size: 0.88rem;
+    opacity: 0.7;
+    margin: 2px 0 0 0;
+}
+.patch-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    background: rgba(16, 185, 129, 0.14);
+    color: #10b981;
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    white-space: nowrap;
+}
+.patch-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #10b981;
+    display: inline-block;
+}
+/* Starter prompt buttons */
+div[data-testid="stButton"] > button {
+    border-radius: 10px;
+    border: 1px solid rgba(128, 128, 128, 0.25);
+    text-align: left;
+    font-size: 0.86rem;
+    padding: 0.65rem 0.85rem;
+    transition: border-color 0.15s ease, transform 0.1s ease;
+}
+div[data-testid="stButton"] > button:hover {
+    border-color: rgba(239, 68, 68, 0.6);
+    transform: translateY(-1px);
+}
+</style>
+"""
+
+
 def _get_backend_url() -> str | None:
     url = os.getenv("BACKEND_API_URL") or getattr(settings, "backend_api_url", None)
     if not url:
         return None
     cleaned = url.strip().rstrip("/")
-    if not cleaned or "localhost" in cleaned and not os.getenv("USE_BACKEND_API"):
-        # Only use localhost API automatically if explicitly requested via BACKEND_API_URL env var
+    if not cleaned or ("localhost" in cleaned and not os.getenv("USE_BACKEND_API")):
         if os.getenv("BACKEND_API_URL"):
             return cleaned
         return None
@@ -45,36 +109,33 @@ def _get_access_key() -> str | None:
     return key.strip()
 
 
-def init_engine():
-    """Initialize local QueryEngine when not running in thin-client API mode."""
-    if _get_backend_url():
-        st.session_state.api_mode = True
-        st.session_state.engine_ready = True
-        return
+@st.cache_resource(show_spinner=False)
+def _get_shared_engine() -> QueryEngine:
+    """Initialize QueryEngine once per server process to eliminate cold-start lag."""
+    return QueryEngine()
 
-    st.session_state.api_mode = False
-    if "engine" not in st.session_state:
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _get_cached_stats(backend_url: str | None) -> dict:
+    """Cache DB/patch stats for 5 minutes so UI reruns don't re-query Supabase."""
+    if backend_url:
         try:
-            st.session_state.engine = QueryEngine()
-            st.session_state.engine_ready = True
+            with httpx.Client(timeout=8.0) as client:
+                resp = client.get(f"{backend_url}/status")
+                resp.raise_for_status()
+                return resp.json()
         except Exception as e:
-            st.session_state.engine = None
-            st.session_state.engine_ready = False
-            st.session_state.engine_error = str(e)
+            return {"error": str(e)}
+
+    engine = _get_shared_engine()
+    stats = engine.get_stats()
+    stats["provider"] = engine.active_provider
+    stats["graph_backend"] = engine.graph.__class__.__name__
+    stats["ready"] = engine.is_ready()
+    return stats
 
 
-def _fetch_api_status(backend_url: str) -> dict:
-    try:
-        with httpx.Client(timeout=8.0) as client:
-            resp = client.get(f"{backend_url}/status")
-            resp.raise_for_status()
-            return resp.json()
-    except Exception as e:
-        return {"error": str(e)}
-
-
-def _send_query(prompt: str) -> tuple[str, str, list[str], list[str]]:
-    backend_url = _get_backend_url()
+def _send_query(prompt: str, backend_url: str | None) -> tuple[str, str, list[str], list[str]]:
     if backend_url:
         headers = {}
         access_key = st.session_state.get("user_access_key") or _get_access_key()
@@ -95,15 +156,14 @@ def _send_query(prompt: str) -> tuple[str, str, list[str], list[str]]:
                 data.get("trace", []),
             )
 
-    engine: QueryEngine = st.session_state.engine
+    engine = _get_shared_engine()
     response, context, result = engine.query_with_details(prompt)
     graph_facts = result.graph_facts if result else []
     trace = list(getattr(engine, "last_trace", []))
     return response, context, graph_facts, trace
 
 
-def _send_feedback(question: str, answer: str, rating: int):
-    backend_url = _get_backend_url()
+def _send_feedback(question: str, answer: str, rating: int, backend_url: str | None):
     if backend_url:
         headers = {}
         access_key = st.session_state.get("user_access_key") or _get_access_key()
@@ -118,8 +178,27 @@ def _send_feedback(question: str, answer: str, rating: int):
                 )
         except Exception:
             pass
-    elif st.session_state.get("engine"):
-        st.session_state.engine.save_feedback(question, answer, rating=rating)
+    else:
+        _get_shared_engine().save_feedback(question, answer, rating=rating)
+
+
+def _render_sources_drawer(msg: dict):
+    graph_facts = msg.get("graph_facts") or []
+    trace = msg.get("trace") or []
+    context = msg.get("context") or ""
+    if not (graph_facts or trace or context):
+        return
+    with st.expander("Sources & GraphRAG reasoning", expanded=False):
+        if graph_facts:
+            st.markdown("**GraphRAG Facts**")
+            for gf in graph_facts:
+                st.markdown(f"- {gf}")
+        if trace:
+            st.markdown("**Pipeline Trace**")
+            st.code("\n".join(trace), language=None)
+        if context:
+            st.markdown("**Retrieved Context**")
+            st.markdown(context)
 
 
 def main():
@@ -127,115 +206,101 @@ def main():
         page_title="Dota 2 AI Assistant",
         page_icon="⚔️",
         layout="centered",
+        initial_sidebar_state="collapsed",
+    )
+    st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
+
+    backend_url = _get_backend_url()
+    stats = _get_cached_stats(backend_url)
+    patch = stats.get("current_patch") or "Unknown"
+
+    # Minimal Header with Live Patch Pill
+    st.markdown(
+        f"""
+        <div class="dota-header">
+            <div>
+                <p class="dota-title">⚔️ Dota 2 AI</p>
+                <p class="dota-subtitle">Grounded in live hero, item, creep, world &amp; GraphRAG mechanics</p>
+            </div>
+            <div class="patch-pill">
+                <span class="patch-dot"></span>
+                Patch {patch}
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
 
-    st.title("⚔️ Dota 2 AI Assistant")
-    st.caption("Always up-to-date with the latest patch")
-
-    init_engine()
-    backend_url = _get_backend_url()
-
-    # Sidebar
+    # Collapsed Sidebar for Power-User Diagnostics
     with st.sidebar:
-        st.header("📊 Status")
-
-        if backend_url:
-            stats = _fetch_api_status(backend_url)
-            if "error" in stats:
-                st.error(f"Backend unreachable: {stats['error']}")
-            else:
-                st.success(f"**Current Patch:** {stats.get('current_patch', 'Unknown')}")
-                st.caption(f"Backend: {stats.get('backend', 'api')} | Graph: {stats.get('graph_backend', 'local')}")
-                st.write(f"Heroes: {stats.get('heroes', 0)} | Items: {stats.get('items', 0)}")
-                st.write(f"Abilities: {stats.get('abilities', 0)} | Patches: {stats.get('patch_notes', 0)}")
-                st.success(f"✅ **AI Engine:** {stats.get('provider', 'Active')}")
-
-            if _get_access_key() is None:
-                key_val = st.text_input("🔑 Access Key (if required)", type="password")
-                if key_val:
-                    st.session_state.user_access_key = key_val
-        elif st.session_state.get("engine_ready"):
-            engine: QueryEngine = st.session_state.engine
-            stats = engine.get_stats()
-            patch = stats.get("current_patch", "Unknown")
-            st.success(f"**Current Patch:** {patch}")
-            st.caption(f"Backend: {stats.get('backend', 'sqlite')} | Graph: {engine.graph.__class__.__name__}")
-            st.write(f"Heroes: {stats.get('heroes', 0)}")
-            st.write(f"Items: {stats.get('items', 0)}")
-            st.write(f"Abilities: {stats.get('abilities', 0)}")
-            st.write(f"Patch Notes: {stats.get('patch_notes', 0)}")
-
-            if not engine.is_ready():
-                st.warning("⚠️ No valid LLM API key configured.")
-                api_key_input = st.text_input(
-                    "🔑 Set API Key",
-                    type="password",
-                    help="Enter your Groq, OpenRouter, or Gemini API key",
-                )
-                if api_key_input:
-                    engine.set_api_key(api_key_input)
-                    st.success("API key set!")
-                    st.rerun()
-            else:
-                st.success(f"✅ **AI Engine Active:**\n{engine.active_provider}")
+        st.subheader("System Status")
+        if "error" in stats:
+            st.error(f"Backend error: {stats['error']}")
         else:
-            st.error("Engine not initialized")
+            st.caption(
+                f"Patch **{patch}** · DB: `{stats.get('backend', 'local')}` · "
+                f"Graph: `{stats.get('graph_backend', 'local')}`"
+            )
+            st.write(
+                f"Heroes: **{stats.get('heroes', 0)}** · Items: **{stats.get('items', 0)}** · "
+                f"Abilities: **{stats.get('abilities', 0)}**"
+            )
+            st.write(f"Patch Notes: **{stats.get('patch_notes', 0)}** · Aliases: **{stats.get('aliases', 0)}**")
+            st.caption(f"LLM: {stats.get('provider', 'Active')}")
 
-        st.divider()
-        st.subheader("💡 Example Questions")
-        examples = [
-            "What does Axe's Culling Blade do?",
-            "Does Culling Blade kill through Shallow Grave?",
-            "What happens when lc purchases agahnim now?",
-            "What happened to facets?",
-            "What changed in the latest patch?",
-        ]
-        for ex in examples:
-            if st.button(ex, use_container_width=True):
-                st.session_state.current_input = ex
+        if backend_url and _get_access_key() is None:
+            key_val = st.text_input("Access Key (if required)", type="password")
+            if key_val:
+                st.session_state.user_access_key = key_val
+        elif not backend_url and not stats.get("ready", True):
+            api_key_input = st.text_input("Set API Key", type="password")
+            if api_key_input:
+                _get_shared_engine().set_api_key(api_key_input)
+                st.cache_data.clear()
+                st.rerun()
 
-    # Main chat area
-    if not st.session_state.get("engine_ready", False):
-        st.error(
-            f"Failed to initialize Query Engine.\n\n"
-            f"Error: {st.session_state.get('engine_error', 'Unknown error')}\n\n"
-            f"Make sure you have run `python run_ingestion.py` and set your `.env` file."
-        )
-        return
+        if st.button("Clear conversation", use_container_width=True):
+            st.session_state.messages = []
+            st.rerun()
 
     if "messages" not in st.session_state:
         st.session_state.messages = []
 
-    # Display chat history
+    # Clean Welcome Grid when chat is empty
+    if not st.session_state.messages:
+        st.caption("Try asking:")
+        starters = [
+            "What happens when Axe ults Dazzle on Shallow Grave?",
+            "What happens when LC purchases Aghanim's Scepter now?",
+            "Does Maelstrom have Javelin as a component?",
+            "When does Tormentor spawn and what does it drop?",
+        ]
+        col1, col2 = st.columns(2)
+        for idx, q in enumerate(starters):
+            with (col1 if idx % 2 == 0 else col2):
+                if st.button(q, key=f"starter_{idx}", use_container_width=True):
+                    st.session_state.pending_prompt = q
+                    st.rerun()
+
+    # Chat History
     for idx, msg in enumerate(st.session_state.messages):
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
-            if msg["role"] == "assistant" and (msg.get("graph_facts") or msg.get("trace") or msg.get("context")):
-                with st.expander("🔍 Why the AI knows this (GraphRAG & Context)"):
-                    if msg.get("graph_facts"):
-                        st.markdown("**GraphRAG Facts:**")
-                        for gf in msg["graph_facts"]:
-                            st.markdown(f"- {gf}")
-                    if msg.get("trace"):
-                        st.markdown("**Pipeline Trace:**")
-                        st.code("\n".join(msg["trace"]))
-                    if msg.get("context"):
-                        st.markdown("**Full Grounding Context:**")
-                        st.markdown(msg["context"])
-            if msg["role"] == "assistant" and msg.get("question"):
-                col1, col2, _ = st.columns([1, 1, 8])
-                with col1:
-                    if st.button("👍", key=f"up_{idx}"):
-                        _send_feedback(msg["question"], msg["content"], 1)
-                        st.toast("Thanks for the feedback!")
-                with col2:
-                    if st.button("👎", key=f"down_{idx}"):
-                        _send_feedback(msg["question"], msg["content"], -1)
-                        st.toast("Feedback logged for review.")
+            if msg["role"] == "assistant":
+                _render_sources_drawer(msg)
+                if msg.get("question"):
+                    c1, c2, _ = st.columns([1, 1, 10])
+                    with c1:
+                        if st.button("👍", key=f"up_{idx}"):
+                            _send_feedback(msg["question"], msg["content"], 1, backend_url)
+                            st.toast("Thanks for the feedback!")
+                    with c2:
+                        if st.button("👎", key=f"down_{idx}"):
+                            _send_feedback(msg["question"], msg["content"], -1, backend_url)
+                            st.toast("Feedback logged.")
 
-    # Chat input
-    user_input = st.chat_input("Ask about Dota 2 mechanics, heroes, items...")
-    prompt = user_input or st.session_state.pop("current_input", None)
+    user_input = st.chat_input("Ask anything about heroes, items, creeps, timings, or patches...")
+    prompt = user_input or st.session_state.pop("pending_prompt", None)
 
     if prompt:
         st.session_state.messages.append({"role": "user", "content": prompt})
@@ -243,30 +308,20 @@ def main():
             st.markdown(prompt)
 
         with st.chat_message("assistant"):
-            with st.spinner("Searching knowledge base..."):
+            with st.spinner("Thinking..."):
                 try:
-                    response, context, graph_facts, trace = _send_query(prompt)
+                    response, context, graph_facts, trace = _send_query(prompt, backend_url)
                     st.markdown(response)
-                    if graph_facts or trace or context:
-                        with st.expander("🔍 Why the AI knows this (GraphRAG & Context)"):
-                            if graph_facts:
-                                st.markdown("**GraphRAG Facts:**")
-                                for gf in graph_facts:
-                                    st.markdown(f"- {gf}")
-                            if trace:
-                                st.markdown("**Pipeline Trace:**")
-                                st.code("\n".join(trace))
-                            if context:
-                                st.markdown("**Full Grounding Context:**")
-                                st.markdown(context)
-                    st.session_state.messages.append({
+                    assistant_msg = {
                         "role": "assistant",
                         "question": prompt,
                         "content": response,
                         "context": context,
                         "graph_facts": graph_facts,
                         "trace": trace,
-                    })
+                    }
+                    _render_sources_drawer(assistant_msg)
+                    st.session_state.messages.append(assistant_msg)
                 except Exception as e:
                     error_msg = f"⚠️ Error: {e}"
                     st.error(error_msg)
