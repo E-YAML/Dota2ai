@@ -159,10 +159,10 @@ def create_app(
 
     def get_coach() -> LiveCoach:
         if state["coach"] is None:
-            eng = state["engine"]
+            eng = get_engine()
             state["coach"] = LiveCoach(
-                llm=getattr(eng, "llm", None) if eng is not None else None,
-                graph=getattr(eng, "graph", None) if eng is not None else None,
+                llm=getattr(eng, "llm", None),
+                graph=getattr(eng, "graph", None),
             )
         return state["coach"]
 
