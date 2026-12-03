@@ -1,0 +1,26 @@
+[project]
+name = "dota2ai"
+version = "0.1.0"
+description = "Dota 2 AI Assistant"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx",
+    "beautifulsoup4",
+    "pydantic>=2.0",
+    "pydantic-settings",
+    "chromadb",
+    "google-genai",
+    "psycopg[binary]>=3.2",
+    "pgvector>=0.3",
+    "neo4j>=5.20",
+    "truststore>=0.10",
+    "langgraph>=0.2",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "streamlit",
+    "apscheduler",
+    "python-dotenv",
+    "lxml",
+    "rich"
+]

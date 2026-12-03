@@ -1,0 +1,44 @@
+name: Automated Dota 2 Patch Sync & Evals
+
+on:
+  schedule:
+    # Poll Valve's official patch feed every 30 minutes
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      force_full:
+        description: "Force full sync (dotaconstants + Valve + Liquipedia + GraphRAG)"
+        required: false
+        default: "false"
+
+jobs:
+  sync-and-eval:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Python & dependencies
+        run: uv sync
+
+      - name: Run Patch Watcher & Sync
+        env:
+          STORAGE_BACKEND: supabase
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          NEO4J_URI: ${{ secrets.NEO4J_URI }}
+          NEO4J_USERNAME: ${{ secrets.NEO4J_USERNAME }}
+          NEO4J_PASSWORD: ${{ secrets.NEO4J_PASSWORD }}
+        run: |
+          if [ "${{ github.event.inputs.force_full }}" = "true" ]; then
+            uv run python run_watcher.py --force --full
+          else
+            uv run python run_watcher.py --once --full
+          fi
+
+      - name: Run Unit & Golden Eval Tests
+        run: uv run python -m unittest discover -s tests -v
