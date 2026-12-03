@@ -13,6 +13,14 @@ import streamlit as st
 # Add project root to python path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
+# Bridge Streamlit Cloud st.secrets into os.environ before importing src.config
+try:
+    for _k, _v in st.secrets.items():
+        if isinstance(_v, (str, int, float, bool)) and _k not in os.environ:
+            os.environ[_k] = str(_v)
+except Exception:
+    pass
+
 from src.config import settings
 from src.query.engine import QueryEngine
 
